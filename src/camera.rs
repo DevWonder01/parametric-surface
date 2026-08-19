@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use macroquad::prelude::*;
 
 pub struct OrbitCamera {
@@ -11,12 +13,12 @@ pub struct OrbitCamera {
     pub wobble_speed: f32,
     pub wobble_amplitude: f32,
     pub fov: f32,
-    
+
     // Smooth camera interpolation
     pub target_yaw: f32,
     pub target_pitch: f32,
     pub target_distance: f32,
-    
+
     // Drag tracking
     is_dragging: bool,
     last_mouse_pos: Vec2,
@@ -81,8 +83,10 @@ impl OrbitCamera {
             if is_mouse_button_down(MouseButton::Left) && self.is_dragging {
                 let delta = mouse_pos - self.last_mouse_pos;
                 let sensitivity = 0.005;
-                self.target_yaw += delta.x * sensitivity;
-                self.target_pitch -= delta.y * sensitivity;
+                if delta.x.is_finite() && delta.y.is_finite() {
+                    self.target_yaw += delta.x * sensitivity;
+                    self.target_pitch -= delta.y * sensitivity;
+                }
                 self.last_mouse_pos = mouse_pos;
             }
 
@@ -92,7 +96,7 @@ impl OrbitCamera {
 
             // Scroll zoom
             let wheel = mouse_wheel().1;
-            if wheel != 0.0 {
+            if wheel != 0.0 && wheel.is_finite() {
                 let zoom_factor = if wheel > 0.0 { 0.9 } else { 1.1 };
                 self.target_distance = (self.target_distance * zoom_factor).clamp(3.0, 45.0);
             }
@@ -102,9 +106,10 @@ impl OrbitCamera {
 
         // Clamp pitch to avoid gimbal lock flip at poles
         self.target_pitch = self.target_pitch.clamp(-1.45, 1.45);
+        self.fov = self.fov.clamp(15.0, 100.0);
 
-        // Smooth damping
-        let damp = (15.0 * dt).min(1.0);
+        // Damping interpolation
+        let damp = (15.0 * dt).clamp(0.0, 1.0);
         self.yaw += (self.target_yaw - self.yaw) * damp;
         self.pitch += (self.target_pitch - self.pitch) * damp;
         self.distance += (self.target_distance - self.distance) * damp;

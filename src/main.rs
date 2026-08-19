@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 mod camera;
 mod parametric;
 
@@ -57,7 +59,10 @@ async fn main() {
     let mut state = AppState::default();
 
     loop {
-        let dt = get_frame_time();
+        let dt = get_frame_time().clamp(0.001, 0.1);
+
+        // Sanitize configuration inputs every frame for memory & numerical safety
+        state.surface_config.sanitize();
 
         // FPS calculation
         state.fps_timer += dt;
@@ -92,14 +97,13 @@ async fn main() {
         // Camera update
         state.camera.update(dt, ui_wants_pointer);
 
-        // Build 3D Mesh
+        // Build 3D Surface Meshes & Wireframe Meshes in GPU-safe chunks
         let camera_pos = state.camera.position();
-        let mesh = state.surface_config.build_mesh(camera_pos);
-        state.mesh_vert_count = mesh.vertices.len();
-        state.mesh_tri_count = mesh.indices.len() / 3;
+        let surface_meshes = state.surface_config.build_meshes(camera_pos);
+        let wireframe_meshes = state.surface_config.build_wireframe_meshes();
 
-        // Generate wireframe grid isolines
-        let isolines = state.surface_config.generate_isolines();
+        state.mesh_vert_count = surface_meshes.iter().map(|m| m.vertices.len()).sum();
+        state.mesh_tri_count = surface_meshes.iter().map(|m| m.indices.len() / 3).sum();
 
         // Background color according to theme
         let bg_color = match state.theme {
@@ -111,21 +115,17 @@ async fn main() {
         // 3D Rendering Pass
         set_camera(&state.camera.to_macroquad_camera());
 
-        // Render Surface Mesh
-        draw_mesh(&mesh);
-
-        // Render Isolines / Wireframe
-        if state.surface_config.draw_wireframe {
-            let line_color = match state.theme {
-                Theme::LightPoster => state.surface_config.wireframe_color,
-                Theme::DarkGlass => Color::from_rgba(180, 220, 255, 160),
-            };
-            for (p1, p2) in isolines {
-                draw_line_3d(p1, p2, line_color);
-            }
+        // Render Surface Meshes (Safe GPU Meshes)
+        for mesh in &surface_meshes {
+            draw_mesh(mesh);
         }
 
-        // Render Subtle Axes at origin
+        // Render Wireframe Meshes (Safe GPU Ribbon Meshes)
+        for mesh in &wireframe_meshes {
+            draw_mesh(mesh);
+        }
+
+        // Render Axis lines
         draw_line_3d(vec3(0.0, 0.0, 0.0), vec3(1.5, 0.0, 0.0), RED);
         draw_line_3d(vec3(0.0, 0.0, 0.0), vec3(0.0, 1.5, 0.0), GREEN);
         draw_line_3d(vec3(0.0, 0.0, 0.0), vec3(0.0, 0.0, 1.5), BLUE);
@@ -144,7 +144,7 @@ async fn main() {
     }
 }
 
-/// Draws clean HUD banner matching poster style from image
+/// Draws clean HUD banner matching poster style
 fn render_poster_hud(state: &AppState) {
     let screen_w = screen_width();
     let is_dark = state.theme == Theme::DarkGlass;
@@ -158,7 +158,7 @@ fn render_poster_hud(state: &AppState) {
     let banner_bg = if is_dark {
         Color::new(0.15, 0.18, 0.25, 0.85)
     } else {
-        Color::new(0.96, 0.82, 0.35, 0.95) // Soft golden badge like the poster image
+        Color::new(0.96, 0.82, 0.35, 0.95)
     };
 
     draw_rectangle(banner_x, banner_y, banner_w, banner_h, banner_bg);
@@ -233,7 +233,7 @@ fn render_egui_ui_inner(egui_ctx: &egui::Context, state: &mut AppState) {
             // Auto-Rotation controls
             ui.collapsing("Auto-Rotation & Camera Controls", |ui| {
                 ui.checkbox(&mut state.camera.auto_rotate, "Enable Auto-Rotation");
-                
+
                 if state.camera.auto_rotate {
                     ui.add(egui::Slider::new(&mut state.camera.auto_rotate_speed, 0.0..=2.0).text("Rotation Speed (rad/s)"));
                     ui.checkbox(&mut state.camera.auto_pitch_wobble, "Organic Pitch Wobble");
@@ -253,7 +253,7 @@ fn render_egui_ui_inner(egui_ctx: &egui::Context, state: &mut AppState) {
             // Surface Parameters & Domain
             ui.collapsing("Parameter Domain (u, v)", |ui| {
                 ui.label("Parameters u and v define coordinates across the surface.");
-                
+
                 ui.horizontal(|ui| {
                     ui.label("u range:");
                     ui.add(egui::DragValue::new(&mut state.surface_config.u_min).speed(0.1).range(-20.0..=-0.5));
@@ -268,8 +268,8 @@ fn render_egui_ui_inner(egui_ctx: &egui::Context, state: &mut AppState) {
                     ui.add(egui::DragValue::new(&mut state.surface_config.v_max).speed(0.1).range(0.5..=20.0));
                 });
 
-                ui.add(egui::Slider::new(&mut state.surface_config.res_u, 20..=180).text("Grid Res (u x v)"));
-                state.surface_config.res_v = state.surface_config.res_u; // Keep square grid symmetry
+                ui.add(egui::Slider::new(&mut state.surface_config.res_u, 10..=120).text("Grid Res (u x v)"));
+                state.surface_config.res_v = state.surface_config.res_u;
             });
 
             // Mathematical Formula Modifiers
@@ -319,11 +319,11 @@ fn render_egui_ui_inner(egui_ctx: &egui::Context, state: &mut AppState) {
                 ui.add(egui::Slider::new(&mut state.surface_config.shininess, 4.0..=128.0).text("Shininess"));
             });
 
-            // Mathematical Explanation (Prompt breakdown)
+            // Mathematical Explanation
             ui.collapsing("Mathematical Principles", |ui| {
                 ui.colored_label(egui::Color32::LIGHT_BLUE, "What is a Parametric Surface?");
                 ui.label("A parametric surface maps two independent parameters (u, v) into 3D space (x, y, z).");
-                
+
                 ui.add_space(4.0);
                 ui.colored_label(egui::Color32::YELLOW, "Spreading Pattern (x):");
                 ui.label("x = v * cos(u/2). Larger v pushes points horizontally, while cos(u/2) oscillates smooth back-and-forth waves.");
